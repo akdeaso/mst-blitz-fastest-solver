@@ -35,13 +35,18 @@ def main():
 
     # A vertex touched by no edge makes the graph disconnected;
     # detecting it with C-speed set building skips the sort entirely.
-    seen = set(us)
-    seen.update(vs)
-    if len(seen) < n:
-        with open(out_path, "wb") as f:
-            f.write(b"-1\n")
-        return
-    del seen
+    # Only pay for the set when the graph is sparse enough that an
+    # isolated vertex is plausible: with m >= 4n the Kruskal scan
+    # below still returns -1 correctly, and connected dense cases
+    # (the common shape at that ratio) skip 2m set insertions.
+    if m < 4 * n:
+        seen = set(us)
+        seen.update(vs)
+        if len(seen) < n:
+            with open(out_path, "wb") as f:
+                f.write(b"-1\n")
+            return
+        del seen
 
     # parent[x] < 0 at a root, holding the negated component size;
     # otherwise parent[x] is the next vertex towards the root.
