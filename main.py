@@ -21,17 +21,16 @@ def main():
     if n == 1:
         with open(out_path, "wb") as f:
             f.write(b"0\n")
-        return
+        os._exit(0)
     if m < n - 1:
         with open(out_path, "wb") as f:
             f.write(b"-1\n")
-        return
+        os._exit(0)
 
     nums = list(map(int, data.split()))
     us = nums[2::3]
     vs = nums[3::3]
     ws = nums[4::3]
-    del nums, data
 
     # A vertex touched by no edge makes the graph disconnected;
     # detecting it with C-speed set building skips the sort entirely.
@@ -45,8 +44,7 @@ def main():
         if len(seen) < n:
             with open(out_path, "wb") as f:
                 f.write(b"-1\n")
-            return
-        del seen
+            os._exit(0)
 
     # parent[x] < 0 at a root, holding the negated component size;
     # otherwise parent[x] is the next vertex towards the root.
@@ -62,7 +60,6 @@ def main():
         from heapq import heapify, heappop
 
         edges = [(w << 32) | (u << 16) | v for u, v, w in zip(us, vs, ws)]
-        del us, vs, ws
         heapify(edges)
         while edges:
             e = heappop(edges)
@@ -129,6 +126,8 @@ def main():
     answer = total if taken == need else -1
     with open(out_path, "wb") as f:
         f.write(b"%d\n" % answer)
+    # Output is closed and flushed; skip freeing every parsed int.
+    os._exit(0)
 
 
 main()

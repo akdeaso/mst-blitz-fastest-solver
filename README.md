@@ -26,3 +26,6 @@ Approach: Kruskal's algorithm tuned for CPython.
 - Union-find stores the negated component size at each root, with path
   halving inlined in the scan loop; the scan stops as soon as `n - 1`
   edges are taken. Weights and the total are exact Python integers.
+- Once the output file is written and closed, the process exits via
+  `os._exit(0)`, skipping interpreter teardown that would otherwise
+  free hundreds of thousands of parsed integers one by one.
