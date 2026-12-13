@@ -92,6 +92,8 @@ def main():
     for i in order:
         ru = nums[i - 2]
         rv = nums[i - 1]
+        if ru == rv:
+            continue  # a loop never joins the tree; skip both finds
         while parent[ru] >= 0:
             ru = parent[ru]
         while parent[rv] >= 0:
