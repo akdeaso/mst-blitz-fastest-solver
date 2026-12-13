@@ -14,18 +14,22 @@ Approach: Kruskal's algorithm tuned for CPython.
 
 - The header is parsed first so trivial cases (one vertex, too few edges)
   skip the full parse.
-- The whole file is tokenised and converted with `map(int, data.split())`,
-  then split into parallel `us` / `vs` / `ws` lists by strided slicing.
-- A vertex touched by no edge is detected with C-speed set building,
-  which answers `-1` without sorting.
-- Normally edge indices are sorted by weight with
-  `sorted(range(m), key=ws.__getitem__)` — a C-level key lookup, no
-  tuples built. For dense graphs (`m > 10 * n`) edges are packed into
-  single integers `(w << 32) | (u << 16) | v` and heapified instead, so
-  only the lightest edges are ever popped.
-- Union-find stores the negated component size at each root, with path
-  halving inlined in the scan loop; the scan stops as soon as `n - 1`
-  edges are taken. Weights and the total are exact Python integers.
+- The whole file is parsed into one flat list of exact Python ints in a
+  single C pass: the input format is plain decimal integers separated by
+  single spaces and LFs, so translating both separators to commas turns
+  the file into a JSON array literal for the standard library's C scanner
+  (`_json.make_scanner`), with no intermediate token objects. Any
+  unexpected byte or scanner problem falls back to
+  `list(map(int, data.split()))`.
+- A vertex touched by no edge is detected with C-speed set building on
+  sparse graphs, which answers `-1` without sorting.
+- Edge order is `sorted(range(4, 4 + 3*m, 3), key=nums.__getitem__)`: the
+  positions of the weights inside the flat list, sorted by weight with a
+  C-level key lookup and no column copies or tuples. Each edge is then
+  `nums[i-2], nums[i-1], nums[i]`.
+- Union-find stores the negated component size at each root, inlined in
+  the scan loop; the scan stops as soon as `n - 1` edges are taken.
+  Weights and the total are exact Python integers.
 - Once the output file is written and closed, the process exits via
   `os._exit(0)`, skipping interpreter teardown that would otherwise
   free hundreds of thousands of parsed integers one by one.
