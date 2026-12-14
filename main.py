@@ -42,58 +42,59 @@ def _parse(data, m):
 def _dense(nums, n, m):
     """Kruskal for dense graphs (m >> n) without sorting every edge.
 
-    The tree is decided by a small fraction of the lightest edges, so a
+    Only a small fraction of the lightest edges can join the tree, so a
     weight threshold estimated from a strided sample of the weights
-    keeps only a few thousand candidate edges to sort and scan. If that
-    leaves several components -- for example one vertex whose edges are
-    all heavy, which forces a plain Kruskal scan through nearly the
-    whole sorted list -- a second pass collects only the edges joining
-    different components and finishes Kruskal on them in weight order.
-    That is exact: an edge inside a component can never join the tree,
-    and every cross-component edge is considered, lightest first, so
-    the result equals a full Kruskal scan. Returns -1 when the graph is
-    disconnected (no cross-component edge remains).
+    keeps a few thousand candidate edges to sort and scan instead of
+    the whole list. When those candidates leave several components --
+    one vertex whose edges are all heavy is the classic case, forcing
+    a plain Kruskal scan through nearly every sorted edge -- a second
+    pass collects just the edges joining different components and
+    scans them in weight order. Exactness is preserved: an edge inside
+    a component can never join the tree, and every cross-component
+    edge is still considered lightest first, exactly as a full Kruskal
+    scan would. No cross-component edge at all means disconnected.
     """
     parent = [-1] * n
-    total = 0
-    taken = 0
     need = n - 1
 
-    step = m // 4096 or 1
+    def scan(order, nums=nums, parent=parent):
+        gained = 0
+        joined = 0
+        for i in order:
+            a = nums[i - 2]
+            b = nums[i - 1]
+            if a == b:
+                continue  # a loop never joins the tree
+            while parent[a] >= 0:
+                a = parent[a]
+            while parent[b] >= 0:
+                b = parent[b]
+            if a != b:
+                if parent[a] > parent[b]:
+                    a, b = b, a
+                parent[a] += parent[b]
+                parent[b] = a
+                gained += nums[i]
+                joined += 1
+        return gained, joined
+
+    # A 2048-point sample estimates the threshold quantile closely
+    # enough; sorting a larger sample costs more than it saves.
+    step = m // 2048 or 1
     sample = sorted(nums[4::3 * step])
     target = 6 * n
     if target > m // 4:
         target = m // 4
-    idx = int(target / m * len(sample) * 1.3) + 10
-    if idx >= len(sample):
-        idx = len(sample) - 1
-    thresh = sample[idx]
+    pick = int(target / m * len(sample) * 1.3) + 10
+    if pick >= len(sample):
+        pick = len(sample) - 1
+    limit = sample[pick]
 
-    order = [i for i in range(4, 4 + 3 * m, 3) if nums[i] <= thresh]
+    order = [i for i in range(4, 4 + 3 * m, 3) if nums[i] <= limit]
     order.sort(key=nums.__getitem__)
+    total, taken = scan(order)
 
-    while True:
-        for i in order:
-            ru = nums[i - 2]
-            rv = nums[i - 1]
-            if ru == rv:
-                continue  # a loop never joins the tree; skip both finds
-            while parent[ru] >= 0:
-                ru = parent[ru]
-            while parent[rv] >= 0:
-                rv = parent[rv]
-            if ru != rv:
-                # union by size (more negative = larger component)
-                if parent[ru] > parent[rv]:
-                    ru, rv = rv, ru
-                parent[ru] += parent[rv]
-                parent[rv] = ru
-                total += nums[i]
-                taken += 1
-                if taken == need:
-                    return total
-        # Candidate edges exhausted with components left: collect the
-        # heavier edges that join different components and scan those.
+    while taken < need:
         roots = []
         for v in range(n):
             r = v
@@ -103,12 +104,16 @@ def _dense(nums, n, m):
         order = [
             i
             for i in range(4, 4 + 3 * m, 3)
-            if nums[i] > thresh and roots[nums[i - 2]] != roots[nums[i - 1]]
+            if nums[i] > limit and roots[nums[i - 2]] != roots[nums[i - 1]]
         ]
         if not order:
             return -1
         order.sort(key=nums.__getitem__)
-        thresh = -1  # next round, if any, reconsiders every weight
+        gained, joined = scan(order)
+        total += gained
+        taken += joined
+        limit = -1  # any further round reconsiders every weight
+    return total
 
 
 def main():
