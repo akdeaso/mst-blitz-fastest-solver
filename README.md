@@ -33,3 +33,14 @@ Approach: Kruskal's algorithm tuned for CPython.
 - Once the output file is written and closed, the process exits via
   `os._exit(0)`, skipping interpreter teardown that would otherwise
   free hundreds of thousands of parsed integers one by one.
+
+- Dense graphs (`m > 10n`) skip the full sort: a weight threshold
+  estimated from a strided sample of the weights keeps only a few
+  thousand lightest candidate edges to sort and scan. If that leaves
+  several components (for example one vertex whose edges are all
+  heavy, which forces a plain Kruskal scan through nearly the whole
+  sorted list), a second pass collects only the edges joining
+  different components and finishes Kruskal on them in weight order.
+  That is exact -- an edge inside a component can never join the tree,
+  and every cross-component edge is considered lightest first -- and
+  it answers `-1` when no cross-component edge remains.
