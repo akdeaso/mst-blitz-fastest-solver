@@ -23,10 +23,12 @@ Approach: Kruskal's algorithm tuned for CPython.
   `list(map(int, data.split()))`.
 - A vertex touched by no edge is detected with C-speed set building on
   sparse graphs, which answers `-1` without sorting.
-- Edge order is `sorted(range(4, 4 + 3*m, 3), key=nums.__getitem__)`: the
-  positions of the weights inside the flat list, sorted by weight with a
-  C-level key lookup and no column copies or tuples. Each edge is then
-  `nums[i-2], nums[i-1], nums[i]`.
+- On the general path, edge indices are sorted by weight and the three
+  columns are materialised in that order with `operator.itemgetter`
+  (one C gather per column), so the Kruskal scan walks three sequential
+  columns through `zip` instead of chasing strided indices into the flat
+  list. Cyclic GC is disabled: the solver builds only acyclic lists of
+  ints and exits via `os._exit`.
 - Union-find stores the negated component size at each root, inlined in
   the scan loop; the scan stops as soon as `n - 1` edges are taken.
   Weights and the total are exact Python integers.

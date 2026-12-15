@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Minimum spanning tree total weight (exact), or -1 when disconnected."""
+import gc
 import os
+from operator import itemgetter
+
+# The solver builds only acyclic lists of ints and exits via os._exit,
+# so cyclic garbage collection can never reclaim anything here; turning
+# it off removes its container scans from the timed path.
+gc.disable()
 
 # Fast integer-list parsing: the input format is plain decimal integers
 # separated by single spaces and LFs, so translating both separators to
@@ -260,18 +267,30 @@ def main():
     if m < 3 * n and len(set(nums[2::3] + nums[3::3])) < n:
         _finish(out_path, -1)
 
-    # Sort the positions of the weights inside the flat list; each edge
-    # is then nums[i-2], nums[i-1], nums[i] with no column copies.
-    order = sorted(range(4, 4 + 3 * m, 3), key=nums.__getitem__)
+    # Sort edge indices by weight, then materialise the three columns
+    # in that order: itemgetter gathers each column in one C pass, and
+    # scanning three sequential columns through zip beats chasing
+    # strided indices back into the flat list for every edge.
+    us = nums[2::3]
+    vs = nums[3::3]
+    ws = nums[4::3]
+    order = sorted(range(m), key=ws.__getitem__)
+    # A one-index itemgetter returns a scalar, not a tuple, so the
+    # single-edge case keeps the columns as they are.
+    if m == 1:
+        sus, svs, sws = us, vs, ws
+    else:
+        pick = itemgetter(*order)
+        sus = pick(us)
+        svs = pick(vs)
+        sws = pick(ws)
 
     # Union-find; parent[root] stores the negative component size.
     parent = [-1] * n
     total = 0
     taken = 0
     need = n - 1
-    for i in order:
-        ru = nums[i - 2]
-        rv = nums[i - 1]
+    for ru, rv, w in zip(sus, svs, sws):
         if ru == rv:
             continue  # a loop never joins the tree; skip both finds
         while parent[ru] >= 0:
@@ -284,7 +303,7 @@ def main():
                 ru, rv = rv, ru
             parent[ru] += parent[rv]
             parent[rv] = ru
-            total += nums[i]
+            total += w
             taken += 1
             if taken == need:
                 break
