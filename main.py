@@ -8,7 +8,9 @@ import os
 # library's C scanner parses into exact Python ints in one pass -- no
 # intermediate token objects. A trailing dummy 0 absorbs the final comma
 # and is popped. Any failure (unexpected bytes, scanner unavailable)
-# falls back to the plain split-and-map parse.
+# falls back to the plain split-and-map parse. The guaranteed-ASCII
+# input decodes as latin1, an identity byte mapping the scanner reads
+# exactly like the ASCII text.
 _TRANS = bytes.maketrans(b" \n", b",,")
 try:
     import _json
@@ -30,7 +32,7 @@ except Exception:
 def _parse(data, m):
     if _scan is not None and data.endswith(b"\n"):
         try:
-            nums = _scan((b"[" + data.translate(_TRANS) + b"0]").decode("ascii"), 0)[0]
+            nums = _scan((b"[" + data.translate(_TRANS) + b"0]").decode("latin1"), 0)[0]
             if len(nums) == 3 * m + 3:
                 nums.pop()
                 return nums
@@ -116,6 +118,13 @@ def _dense(nums, n, m):
     return total
 
 
+def _finish(out_path, ans):
+    with open(out_path, "wb") as f:
+        f.write(b"%d\n" % ans)
+    # Skip interpreter teardown; the answer is already flushed.
+    os._exit(0)
+
+
 def main():
     # Locate input/output: prefer the /input -> /output convention.
     try:
@@ -140,28 +149,116 @@ def main():
     m = int(hp[1]) if len(hp) > 1 else 0
 
     if n == 1:
-        with open(out_path, "wb") as f:
-            f.write(b"0\n")
-        os._exit(0)
+        _finish(out_path, 0)
     if m < n - 1:
-        with open(out_path, "wb") as f:
-            f.write(b"-1\n")
-        os._exit(0)
+        _finish(out_path, -1)
 
     nums = _parse(data, m)
+
+    if m > 10 * n:
+        _finish(out_path, _dense(nums, n, m))
+
+    if m > 5 * n // 2:
+        # A strided sample of the weights reveals two shapes where a
+        # full sort wastes most of its work. Tiny weight ranges bucket
+        # by weight with no sort at all; zero-heavy graphs union every
+        # zero edge first (they need no ordering among themselves),
+        # then only the edges joining the resulting components need
+        # sorting. Both are exact Kruskal: every edge is considered
+        # in nondecreasing weight order, and the completion pass
+        # considers every cross-component edge.
+        step = m // 512 or 1
+        sample = nums[4::3 * step]
+        ws = nums[4::3] if max(sample) <= 64 else None
+        if ws is not None and max(ws) <= 64:
+            us = nums[2::3]
+            vs = nums[3::3]
+            buckets = [[] for _ in range(max(ws) + 1)]
+            for i, w in enumerate(ws):
+                buckets[w].append(i)
+            parent = [-1] * n
+            total = 0
+            taken = 0
+            need = n - 1
+            for w, edges in enumerate(buckets):
+                for i in edges:
+                    ru = us[i]
+                    rv = vs[i]
+                    if ru == rv:
+                        continue
+                    while parent[ru] >= 0:
+                        ru = parent[ru]
+                    while parent[rv] >= 0:
+                        rv = parent[rv]
+                    if ru != rv:
+                        if parent[ru] > parent[rv]:
+                            ru, rv = rv, ru
+                        parent[ru] += parent[rv]
+                        parent[rv] = ru
+                        total += w
+                        taken += 1
+                        if taken == need:
+                            break
+                if taken == need:
+                    break
+            _finish(out_path, total if taken == need else -1)
+        elif sample.count(0) * 5 >= len(sample) * 2:
+            parent = [-1] * n
+            taken = 0
+            need = n - 1
+            for i in [i for i in range(4, 4 + 3 * m, 3) if not nums[i]]:
+                ru = nums[i - 2]
+                rv = nums[i - 1]
+                if ru == rv:
+                    continue
+                while parent[ru] >= 0:
+                    ru = parent[ru]
+                while parent[rv] >= 0:
+                    rv = parent[rv]
+                if ru != rv:
+                    if parent[ru] > parent[rv]:
+                        ru, rv = rv, ru
+                    parent[ru] += parent[rv]
+                    parent[rv] = ru
+                    taken += 1
+                    if taken == need:
+                        break
+            total = 0
+            if taken < need:
+                roots = []
+                for v in range(n):
+                    r = v
+                    while parent[r] >= 0:
+                        r = parent[r]
+                    roots.append(r)
+                order = [
+                    i
+                    for i in range(4, 4 + 3 * m, 3)
+                    if nums[i] and roots[nums[i - 2]] != roots[nums[i - 1]]
+                ]
+                order.sort(key=nums.__getitem__)
+                for i in order:
+                    ru = nums[i - 2]
+                    rv = nums[i - 1]
+                    while parent[ru] >= 0:
+                        ru = parent[ru]
+                    while parent[rv] >= 0:
+                        rv = parent[rv]
+                    if ru != rv:
+                        if parent[ru] > parent[rv]:
+                            ru, rv = rv, ru
+                        parent[ru] += parent[rv]
+                        parent[rv] = ru
+                        total += nums[i]
+                        taken += 1
+                        if taken == need:
+                            break
+            _finish(out_path, total if taken == need else -1)
 
     # Sparse graphs often hide an isolated vertex; a set scan finds it
     # far cheaper than running Kruskal to exhaustion on such inputs.
     if m < 3 * n and len(set(nums[2::3] + nums[3::3])) < n:
-        with open(out_path, "wb") as f:
-            f.write(b"-1\n")
-        os._exit(0)
-
-    if m > 10 * n:
-        ans = _dense(nums, n, m)
-        with open(out_path, "wb") as f:
-            f.write(b"%d\n" % ans)
-        os._exit(0)
+        _finish(out_path, -1)
 
     # Sort the positions of the weights inside the flat list; each edge
     # is then nums[i-2], nums[i-1], nums[i] with no column copies.
@@ -192,11 +289,7 @@ def main():
             if taken == need:
                 break
 
-    ans = total if taken == need else -1
-    with open(out_path, "wb") as f:
-        f.write(b"%d\n" % ans)
-    # Skip interpreter teardown; the answer is already flushed.
-    os._exit(0)
+    _finish(out_path, total if taken == need else -1)
 
 
 if __name__ == "__main__":
