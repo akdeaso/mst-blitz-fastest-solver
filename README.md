@@ -4,45 +4,46 @@
 ![rank](https://make.fun/badge/u-hamsyh-minimum-spanning-tree-blitz-fastest-solver-0ebf78fa/akdeaso/mst-blitz-fastest-solver/rank.svg)
 ![reward](https://make.fun/badge/u-hamsyh-minimum-spanning-tree-blitz-fastest-solver-0ebf78fa/akdeaso/mst-blitz-fastest-solver/reward.svg)
 
-Entry for the [make.fun bounty](https://make.fun/bounty/u-hamsyh-minimum-spanning-tree-blitz-fastest-solver-0ebf78fa).
+Submission for the [make.fun bounty](https://make.fun/bounty/u-hamsyh-minimum-spanning-tree-blitz-fastest-solver-0ebf78fa).
 
-`main.py` (Python 3.13, standard library only) reads the graph from
-`/input/<id>.in` and writes the exact total weight of a minimum spanning
-tree — or `-1` when the graph is disconnected — to `/output/<id>.out`.
+The program is `main.py`, Python 3.13 with the standard library only.
+It reads one graph from `/input/<id>.in` and writes the exact weight
+of a minimum spanning tree to `/output/<id>.out`, or `-1` when the
+graph has no spanning tree because it is disconnected.
 
-Approach: Kruskal's algorithm tuned for CPython.
+How it stays fast, in the order the code runs:
 
-- The header is parsed first so trivial cases (one vertex, too few edges)
-  skip the full parse.
-- The whole file is parsed into one flat list of exact Python ints in a
-  single C pass: the input format is plain decimal integers separated by
-  single spaces and LFs, so translating both separators to commas turns
-  the file into a JSON array literal for the standard library's C scanner
-  (`_json.make_scanner`), with no intermediate token objects. Any
-  unexpected byte or scanner problem falls back to
-  `list(map(int, data.split()))`.
-- A vertex touched by no edge is detected with C-speed set building on
-  sparse graphs, which answers `-1` without sorting.
-- On the general path, edge indices are sorted by weight and the three
-  columns are materialised in that order with `operator.itemgetter`
-  (one C gather per column), so the Kruskal scan walks three sequential
-  columns through `zip` instead of chasing strided indices into the flat
-  list. Cyclic GC is disabled: the solver builds only acyclic lists of
-  ints and exits via `os._exit`.
-- Union-find stores the negated component size at each root, inlined in
-  the scan loop; the scan stops as soon as `n - 1` edges are taken.
-  Weights and the total are exact Python integers.
-- Once the output file is written and closed, the process exits via
-  `os._exit(0)`, skipping interpreter teardown that would otherwise
-  free hundreds of thousands of parsed integers one by one.
-
-- Dense graphs (`m > 10n`) skip the full sort: a weight threshold
-  estimated from a strided sample of the weights keeps only a few
-  thousand lightest candidate edges to sort and scan. If that leaves
-  several components (for example one vertex whose edges are all
-  heavy, which forces a plain Kruskal scan through nearly the whole
-  sorted list), a second pass collects only the edges joining
-  different components and finishes Kruskal on them in weight order.
-  That is exact -- an edge inside a component can never join the tree,
-  and every cross-component edge is considered lightest first -- and
-  it answers `-1` when no cross-component edge remains.
+- Only the header line is read first, so a single vertex or too few
+  edges to connect the graph are answered without parsing the file.
+- The body becomes one flat list of exact integers in a single C
+  pass. Decimal integers separated by spaces and newlines turn into
+  a JSON array when both separators are translated to commas, and
+  the `_json` C scanner parses that literal directly; a split-and-map
+  parse remains as the fallback for anything unexpected.
+- Cyclic garbage collection is off: the solver allocates only flat
+  lists of ints, so collection scans could never reclaim anything.
+- Very dense graphs never sort all their edges. A cutoff estimated
+  from a strided weight sample keeps a few thousand lightest
+  candidates; if components remain afterwards, one more pass picks
+  out just the edges crossing between components and finishes the
+  Kruskal scan on those, lightest first. That is still exact, and
+  a missing crossing edge proves the graph disconnected.
+- When edges outnumber vertices by more than two and a half to one,
+  a weight sample checks two cheaper shapes first: a tiny weight
+  range is bucketed by weight with no sort, and a zero-heavy graph
+  unions every zero edge before sorting only the edges that cross
+  between the components those unions created.
+- Sparse graphs check for an isolated vertex by building the set of
+  touched endpoints at C speed, answering `-1` with no sort at all.
+- Otherwise edge indices are sorted by weight and the endpoint and
+  weight columns are gathered in that order with
+  `operator.itemgetter`, one C pass per column. The Kruskal scan
+  then walks three sequential columns through `zip` instead of
+  chasing strided positions back into the flat list.
+- Union-find keeps the negated component size at each root and is
+  inlined in the scan, which stops once the tree is complete.
+  Weights and totals are exact Python integers throughout, so sums
+  beyond 64 bits are written in full.
+- After the answer file is closed the process exits through
+  `os._exit(0)`, skipping teardown that would free the parsed
+  integers one at a time.

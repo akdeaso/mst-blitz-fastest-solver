@@ -1,28 +1,26 @@
 #!/usr/bin/env python3
-"""Minimum spanning tree total weight (exact), or -1 when disconnected."""
+"""Exact minimum-spanning-tree weight, or -1 for a disconnected graph."""
 import gc
 import os
 from operator import itemgetter
 
-# The solver builds only acyclic lists of ints and exits via os._exit,
-# so cyclic garbage collection can never reclaim anything here; turning
-# it off removes its container scans from the timed path.
+# Nothing cyclic is ever allocated here -- only flat lists of ints --
+# and the process leaves through os._exit, so cyclic collection would
+# be pure overhead on the clock. Switch it off up front.
 gc.disable()
 
-# Fast integer-list parsing: the input format is plain decimal integers
-# separated by single spaces and LFs, so translating both separators to
-# commas turns the file into a JSON array literal, which the standard
-# library's C scanner parses into exact Python ints in one pass -- no
-# intermediate token objects. A trailing dummy 0 absorbs the final comma
-# and is popped. Any failure (unexpected bytes, scanner unavailable)
-# falls back to the plain split-and-map parse. The guaranteed-ASCII
-# input decodes as latin1, an identity byte mapping the scanner reads
-# exactly like the ASCII text.
-_TRANS = bytes.maketrans(b" \n", b",,")
+# Input is decimal integers separated by single spaces and newlines.
+# Mapping both separators to commas yields a JSON array literal, which
+# the C scanner in _json turns into exact ints in a single pass, with
+# no token objects in between. A dummy trailing zero soaks up the last
+# comma and is removed afterwards. Latin-1 decoding is the identity on
+# bytes, and the input is guaranteed ASCII, so the scanner sees the
+# same text. Any surprise falls back to splitting and mapping int().
+_TO_COMMAS = bytes.maketrans(b" \n", b",,")
 try:
     import _json
 
-    class _ScanCtx:
+    class _ScannerContext:
         object_hook = None
         object_pairs_hook = None
         parse_float = float
@@ -31,284 +29,292 @@ try:
         strict = True
         memo = {}
 
-    _scan = _json.make_scanner(_ScanCtx())
+    _scan_json = _json.make_scanner(_ScannerContext())
 except Exception:
-    _scan = None
+    _scan_json = None
 
 
-def _parse(data, m):
-    if _scan is not None and data.endswith(b"\n"):
+def _read_ints(raw, edge_count):
+    if _scan_json is not None and raw.endswith(b"\n"):
         try:
-            nums = _scan((b"[" + data.translate(_TRANS) + b"0]").decode("latin1"), 0)[0]
-            if len(nums) == 3 * m + 3:
-                nums.pop()
-                return nums
+            values = _scan_json(
+                (b"[" + raw.translate(_TO_COMMAS) + b"0]").decode("latin1"), 0
+            )[0]
+            if len(values) == 3 * edge_count + 3:
+                values.pop()
+                return values
         except Exception:
             pass
-    return list(map(int, data.split()))
+    return list(map(int, raw.split()))
 
 
-def _dense(nums, n, m):
-    """Kruskal for dense graphs (m >> n) without sorting every edge.
-
-    Only a small fraction of the lightest edges can join the tree, so a
-    weight threshold estimated from a strided sample of the weights
-    keeps a few thousand candidate edges to sort and scan instead of
-    the whole list. When those candidates leave several components --
-    one vertex whose edges are all heavy is the classic case, forcing
-    a plain Kruskal scan through nearly every sorted edge -- a second
-    pass collects just the edges joining different components and
-    scans them in weight order. Exactness is preserved: an edge inside
-    a component can never join the tree, and every cross-component
-    edge is still considered lightest first, exactly as a full Kruskal
-    scan would. No cross-component edge at all means disconnected.
-    """
-    parent = [-1] * n
-    need = n - 1
-
-    def scan(order, nums=nums, parent=parent):
-        gained = 0
-        joined = 0
-        for i in order:
-            a = nums[i - 2]
-            b = nums[i - 1]
-            if a == b:
-                continue  # a loop never joins the tree
-            while parent[a] >= 0:
-                a = parent[a]
-            while parent[b] >= 0:
-                b = parent[b]
-            if a != b:
-                if parent[a] > parent[b]:
-                    a, b = b, a
-                parent[a] += parent[b]
-                parent[b] = a
-                gained += nums[i]
-                joined += 1
-        return gained, joined
-
-    # A 2048-point sample estimates the threshold quantile closely
-    # enough; sorting a larger sample costs more than it saves.
-    step = m // 2048 or 1
-    sample = sorted(nums[4::3 * step])
-    target = 6 * n
-    if target > m // 4:
-        target = m // 4
-    pick = int(target / m * len(sample) * 1.3) + 10
-    if pick >= len(sample):
-        pick = len(sample) - 1
-    limit = sample[pick]
-
-    order = [i for i in range(4, 4 + 3 * m, 3) if nums[i] <= limit]
-    order.sort(key=nums.__getitem__)
-    total, taken = scan(order)
-
-    while taken < need:
-        roots = []
-        for v in range(n):
-            r = v
-            while parent[r] >= 0:
-                r = parent[r]
-            roots.append(r)
-        order = [
-            i
-            for i in range(4, 4 + 3 * m, 3)
-            if nums[i] > limit and roots[nums[i - 2]] != roots[nums[i - 1]]
-        ]
-        if not order:
-            return -1
-        order.sort(key=nums.__getitem__)
-        gained, joined = scan(order)
-        total += gained
-        taken += joined
-        limit = -1  # any further round reconsiders every weight
-    return total
-
-
-def _finish(out_path, ans):
-    with open(out_path, "wb") as f:
-        f.write(b"%d\n" % ans)
-    # Skip interpreter teardown; the answer is already flushed.
+def _emit(path, answer):
+    with open(path, "wb") as handle:
+        handle.write(b"%d\n" % answer)
+    # The answer is flushed; skip interpreter shutdown work.
     os._exit(0)
 
 
+def _join_scan(columns, comp, want):
+    """Run Kruskal over (tail, head, weight) triples in weight order.
+
+    comp[root] holds the negated component size. Returns the weight
+    gained and how many edges joined the forest.
+    """
+    gained = 0
+    joined = 0
+    for a, b, w in columns:
+        if a == b:
+            continue
+        while comp[a] >= 0:
+            a = comp[a]
+        while comp[b] >= 0:
+            b = comp[b]
+        if a != b:
+            if comp[a] > comp[b]:
+                a, b = b, a
+            comp[a] += comp[b]
+            comp[b] = a
+            gained += w
+            joined += 1
+            if joined == want:
+                break
+    return gained, joined
+
+
+def _dense_kruskal(values, vertices, edges):
+    """Threshold Kruskal for graphs with far more edges than vertices.
+
+    Sorting every edge is wasteful when only a sliver of the lightest
+    can enter the tree. A strided sample estimates a weight cutoff
+    that keeps a few thousand candidates; those are sorted and
+    scanned. If components remain -- classically one vertex whose
+    edges are all heavy -- a second pass gathers only the edges that
+    cross between components and scans those in weight order. This
+    stays exact: intra-component edges can never join, and every
+    crossing edge is still considered lightest first. No crossing
+    edge means the graph is disconnected.
+    """
+    comp = [-1] * vertices
+    want = vertices - 1
+
+    def scan_positions(positions):
+        gained = 0
+        joined = 0
+        for pos in positions:
+            a = values[pos - 2]
+            b = values[pos - 1]
+            if a == b:
+                continue
+            while comp[a] >= 0:
+                a = comp[a]
+            while comp[b] >= 0:
+                b = comp[b]
+            if a != b:
+                if comp[a] > comp[b]:
+                    a, b = b, a
+                comp[a] += comp[b]
+                comp[b] = a
+                gained += values[pos]
+                joined += 1
+        return gained, joined
+
+    # About two thousand sample points pin the cutoff quantile down
+    # well enough; a bigger sample costs more than it saves.
+    stride = edges // 2048 or 1
+    sample = sorted(values[4::3 * stride])
+    keep = 6 * vertices
+    if keep > edges // 4:
+        keep = edges // 4
+    rank = int(keep / edges * len(sample) * 1.3) + 10
+    if rank >= len(sample):
+        rank = len(sample) - 1
+    cutoff = sample[rank]
+
+    positions = [p for p in range(4, 4 + 3 * edges, 3) if values[p] <= cutoff]
+    positions.sort(key=values.__getitem__)
+    total, joined = scan_positions(positions)
+
+    while joined < want:
+        roots = []
+        for vertex in range(vertices):
+            root = vertex
+            while comp[root] >= 0:
+                root = comp[root]
+            roots.append(root)
+        positions = [
+            p
+            for p in range(4, 4 + 3 * edges, 3)
+            if values[p] > cutoff and roots[values[p - 2]] != roots[values[p - 1]]
+        ]
+        if not positions:
+            return -1
+        positions.sort(key=values.__getitem__)
+        gained, extra = scan_positions(positions)
+        total += gained
+        joined += extra
+        cutoff = -1  # later rounds reconsider every weight
+    return total
+
+
 def main():
-    # Locate input/output: prefer the /input -> /output convention.
+    # Grading convention: one file in /input, answer in /output.
     try:
-        name = os.listdir("/input")[0]
-        stem = name.rsplit(".", 1)[0]
-        in_path = "/input/" + name
-        out_path = "/output/" + stem + ".out"
+        listing = os.listdir("/input")[0]
+        stem = listing.rsplit(".", 1)[0]
+        source = "/input/" + listing
+        target = "/output/" + stem + ".out"
     except Exception:
         import sys
 
-        in_path = sys.argv[1]
-        out_path = sys.argv[2]
+        source = sys.argv[1]
+        target = sys.argv[2]
 
-    with open(in_path, "rb") as f:
-        data = f.read()
+    with open(source, "rb") as handle:
+        raw = handle.read()
 
-    # Peek at the header line first for the cheap early exits.
-    nl = data.find(b"\n")
-    head = data if nl < 0 else data[:nl]
-    hp = head.split()
-    n = int(hp[0])
-    m = int(hp[1]) if len(hp) > 1 else 0
+    # The header alone settles the trivial cases before any big parse.
+    newline = raw.find(b"\n")
+    header = (raw if newline < 0 else raw[:newline]).split()
+    vertices = int(header[0])
+    edges = int(header[1]) if len(header) > 1 else 0
 
-    if n == 1:
-        _finish(out_path, 0)
-    if m < n - 1:
-        _finish(out_path, -1)
+    if vertices == 1:
+        _emit(target, 0)
+    if edges < vertices - 1:
+        _emit(target, -1)
 
-    nums = _parse(data, m)
+    values = _read_ints(raw, edges)
 
-    if m > 10 * n:
-        _finish(out_path, _dense(nums, n, m))
+    if edges > 10 * vertices:
+        _emit(target, _dense_kruskal(values, vertices, edges))
 
-    if m > 5 * n // 2:
-        # A strided sample of the weights reveals two shapes where a
-        # full sort wastes most of its work. Tiny weight ranges bucket
-        # by weight with no sort at all; zero-heavy graphs union every
-        # zero edge first (they need no ordering among themselves),
-        # then only the edges joining the resulting components need
-        # sorting. Both are exact Kruskal: every edge is considered
-        # in nondecreasing weight order, and the completion pass
-        # considers every cross-component edge.
-        step = m // 512 or 1
-        sample = nums[4::3 * step]
-        ws = nums[4::3] if max(sample) <= 64 else None
-        if ws is not None and max(ws) <= 64:
-            us = nums[2::3]
-            vs = nums[3::3]
-            buckets = [[] for _ in range(max(ws) + 1)]
-            for i, w in enumerate(ws):
-                buckets[w].append(i)
-            parent = [-1] * n
+    if edges > 5 * vertices // 2:
+        # Two shapes make a full sort mostly wasted work, and a strided
+        # weight sample recognises both. A tiny weight range buckets
+        # edges by weight with no sorting at all. A zero-heavy graph
+        # unions all zero edges first -- their relative order is
+        # irrelevant -- after which only edges crossing between the
+        # resulting components need sorting. Both routes are exact
+        # Kruskal: edges are considered in nondecreasing weight order
+        # and every crossing edge is considered.
+        stride = edges // 512 or 1
+        sample = values[4::3 * stride]
+        weights = values[4::3] if max(sample) <= 64 else None
+        if weights is not None and max(weights) <= 64:
+            tails = values[2::3]
+            heads = values[3::3]
+            buckets = [[] for _ in range(max(weights) + 1)]
+            for index, weight in enumerate(weights):
+                buckets[weight].append(index)
+            comp = [-1] * vertices
             total = 0
-            taken = 0
-            need = n - 1
-            for w, edges in enumerate(buckets):
-                for i in edges:
-                    ru = us[i]
-                    rv = vs[i]
-                    if ru == rv:
+            joined = 0
+            want = vertices - 1
+            for weight, bucket in enumerate(buckets):
+                for index in bucket:
+                    a = tails[index]
+                    b = heads[index]
+                    if a == b:
                         continue
-                    while parent[ru] >= 0:
-                        ru = parent[ru]
-                    while parent[rv] >= 0:
-                        rv = parent[rv]
-                    if ru != rv:
-                        if parent[ru] > parent[rv]:
-                            ru, rv = rv, ru
-                        parent[ru] += parent[rv]
-                        parent[rv] = ru
-                        total += w
-                        taken += 1
-                        if taken == need:
+                    while comp[a] >= 0:
+                        a = comp[a]
+                    while comp[b] >= 0:
+                        b = comp[b]
+                    if a != b:
+                        if comp[a] > comp[b]:
+                            a, b = b, a
+                        comp[a] += comp[b]
+                        comp[b] = a
+                        total += weight
+                        joined += 1
+                        if joined == want:
                             break
-                if taken == need:
+                if joined == want:
                     break
-            _finish(out_path, total if taken == need else -1)
+            _emit(target, total if joined == want else -1)
         elif sample.count(0) * 5 >= len(sample) * 2:
-            parent = [-1] * n
-            taken = 0
-            need = n - 1
-            for i in [i for i in range(4, 4 + 3 * m, 3) if not nums[i]]:
-                ru = nums[i - 2]
-                rv = nums[i - 1]
-                if ru == rv:
+            comp = [-1] * vertices
+            joined = 0
+            want = vertices - 1
+            for pos in [p for p in range(4, 4 + 3 * edges, 3) if not values[p]]:
+                a = values[pos - 2]
+                b = values[pos - 1]
+                if a == b:
                     continue
-                while parent[ru] >= 0:
-                    ru = parent[ru]
-                while parent[rv] >= 0:
-                    rv = parent[rv]
-                if ru != rv:
-                    if parent[ru] > parent[rv]:
-                        ru, rv = rv, ru
-                    parent[ru] += parent[rv]
-                    parent[rv] = ru
-                    taken += 1
-                    if taken == need:
+                while comp[a] >= 0:
+                    a = comp[a]
+                while comp[b] >= 0:
+                    b = comp[b]
+                if a != b:
+                    if comp[a] > comp[b]:
+                        a, b = b, a
+                    comp[a] += comp[b]
+                    comp[b] = a
+                    joined += 1
+                    if joined == want:
                         break
             total = 0
-            if taken < need:
+            if joined < want:
                 roots = []
-                for v in range(n):
-                    r = v
-                    while parent[r] >= 0:
-                        r = parent[r]
-                    roots.append(r)
-                order = [
-                    i
-                    for i in range(4, 4 + 3 * m, 3)
-                    if nums[i] and roots[nums[i - 2]] != roots[nums[i - 1]]
+                for vertex in range(vertices):
+                    root = vertex
+                    while comp[root] >= 0:
+                        root = comp[root]
+                    roots.append(root)
+                positions = [
+                    p
+                    for p in range(4, 4 + 3 * edges, 3)
+                    if values[p] and roots[values[p - 2]] != roots[values[p - 1]]
                 ]
-                order.sort(key=nums.__getitem__)
-                for i in order:
-                    ru = nums[i - 2]
-                    rv = nums[i - 1]
-                    while parent[ru] >= 0:
-                        ru = parent[ru]
-                    while parent[rv] >= 0:
-                        rv = parent[rv]
-                    if ru != rv:
-                        if parent[ru] > parent[rv]:
-                            ru, rv = rv, ru
-                        parent[ru] += parent[rv]
-                        parent[rv] = ru
-                        total += nums[i]
-                        taken += 1
-                        if taken == need:
+                positions.sort(key=values.__getitem__)
+                for pos in positions:
+                    a = values[pos - 2]
+                    b = values[pos - 1]
+                    while comp[a] >= 0:
+                        a = comp[a]
+                    while comp[b] >= 0:
+                        b = comp[b]
+                    if a != b:
+                        if comp[a] > comp[b]:
+                            a, b = b, a
+                        comp[a] += comp[b]
+                        comp[b] = a
+                        total += values[pos]
+                        joined += 1
+                        if joined == want:
                             break
-            _finish(out_path, total if taken == need else -1)
+            _emit(target, total if joined == want else -1)
 
-    # Sparse graphs often hide an isolated vertex; a set scan finds it
-    # far cheaper than running Kruskal to exhaustion on such inputs.
-    if m < 3 * n and len(set(nums[2::3] + nums[3::3])) < n:
-        _finish(out_path, -1)
+    # A sparse graph often hides an isolated vertex; building the set
+    # of touched vertices at C speed answers -1 without any sorting.
+    if edges < 3 * vertices and len(set(values[2::3] + values[3::3])) < vertices:
+        _emit(target, -1)
 
-    # Sort edge indices by weight, then materialise the three columns
-    # in that order: itemgetter gathers each column in one C pass, and
-    # scanning three sequential columns through zip beats chasing
-    # strided indices back into the flat list for every edge.
-    us = nums[2::3]
-    vs = nums[3::3]
-    ws = nums[4::3]
-    order = sorted(range(m), key=ws.__getitem__)
-    # A one-index itemgetter returns a scalar, not a tuple, so the
-    # single-edge case keeps the columns as they are.
-    if m == 1:
-        sus, svs, sws = us, vs, ws
+    # General route: order edge indices by weight, then gather the
+    # three columns in that order. itemgetter fetches each column in
+    # one C pass, and the scan then walks sequential columns through
+    # zip rather than chasing strided positions in the flat list.
+    tails = values[2::3]
+    heads = values[3::3]
+    weights = values[4::3]
+    order = sorted(range(edges), key=weights.__getitem__)
+    # A single-index itemgetter yields a scalar instead of a tuple,
+    # so one edge keeps its columns untouched.
+    if edges == 1:
+        sorted_tails, sorted_heads, sorted_weights = tails, heads, weights
     else:
-        pick = itemgetter(*order)
-        sus = pick(us)
-        svs = pick(vs)
-        sws = pick(ws)
+        gather = itemgetter(*order)
+        sorted_tails = gather(tails)
+        sorted_heads = gather(heads)
+        sorted_weights = gather(weights)
 
-    # Union-find; parent[root] stores the negative component size.
-    parent = [-1] * n
-    total = 0
-    taken = 0
-    need = n - 1
-    for ru, rv, w in zip(sus, svs, sws):
-        if ru == rv:
-            continue  # a loop never joins the tree; skip both finds
-        while parent[ru] >= 0:
-            ru = parent[ru]
-        while parent[rv] >= 0:
-            rv = parent[rv]
-        if ru != rv:
-            # union by size (more negative = larger component)
-            if parent[ru] > parent[rv]:
-                ru, rv = rv, ru
-            parent[ru] += parent[rv]
-            parent[rv] = ru
-            total += w
-            taken += 1
-            if taken == need:
-                break
-
-    _finish(out_path, total if taken == need else -1)
+    # Union-find state: a root stores the negated size of its tree.
+    comp = [-1] * vertices
+    total, joined = _join_scan(
+        zip(sorted_tails, sorted_heads, sorted_weights), comp, vertices - 1
+    )
+    _emit(target, total if joined == vertices - 1 else -1)
 
 
 if __name__ == "__main__":
